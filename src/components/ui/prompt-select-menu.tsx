@@ -9,6 +9,7 @@ interface PromptSelectMenuProps {
     promptType: string;
     selectedPrompt?: Prompt;
     selectedModel?: AllowedModel;
+    preserveSelectionOnItemClick?: boolean;
     onSelect: (prompt: Prompt, model: AllowedModel) => void;
 }
 
@@ -19,9 +20,17 @@ export function PromptSelectMenu({
     promptType,
     selectedPrompt,
     selectedModel,
+    preserveSelectionOnItemClick = false,
     onSelect
 }: PromptSelectMenuProps) {
     const filteredPrompts = prompts.filter(p => p.promptType === promptType);
+    const handleItemPointerDown = (
+        event: React.MouseEvent | React.PointerEvent,
+    ) => {
+        if (preserveSelectionOnItemClick) {
+            event.preventDefault();
+        }
+    };
 
     return (
         <Menubar>
@@ -65,7 +74,9 @@ export function PromptSelectMenu({
                                         {prompt.allowedModels.map((model) => (
                                             <MenubarItem
                                                 key={model.id}
-                                                onClick={() => onSelect(prompt, model)}
+                                                onMouseDown={handleItemPointerDown}
+                                                onPointerDown={handleItemPointerDown}
+                                                onSelect={() => onSelect(prompt, model)}
                                                 className={
                                                     selectedPrompt?.id === prompt.id &&
                                                         selectedModel?.id === model.id ?

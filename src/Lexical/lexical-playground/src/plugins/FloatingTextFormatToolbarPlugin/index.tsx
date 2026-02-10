@@ -84,6 +84,7 @@ function TextFormatFloatingToolbar({
   isUnderline,
   isCustomModeActive,
   onCustomModeChange,
+  onToolbarInteraction,
 }: {
   editor: LexicalEditor;
   anchorElem: HTMLElement;
@@ -92,6 +93,7 @@ function TextFormatFloatingToolbar({
   isUnderline: boolean;
   isCustomModeActive: boolean;
   onCustomModeChange: (active: boolean) => void;
+  onToolbarInteraction: () => void;
 }): JSX.Element {
   const popupCharStylesEditorRef = useRef<HTMLDivElement | null>(null);
   const { currentStoryId, currentChapterId } = useStoryContext();
@@ -120,6 +122,7 @@ function TextFormatFloatingToolbar({
   const [customSelectedModel, setCustomSelectedModel] = useState<AllowedModel>();
   const customInputRef = useRef<HTMLTextAreaElement>(null);
   const savedSelectionRef = useRef<RangeSelection | null>(null);
+  const promptSelectionRef = useRef<RangeSelection | null>(null);
 
   // Inline prompt preview state
   const [showInlinePreview, setShowInlinePreview] = useState(false);
@@ -178,8 +181,35 @@ function TextFormatFloatingToolbar({
     }
   }, [popupCharStylesEditorRef]);
 
+  const restorePromptSelection = useCallback(() => {
+    if (!promptSelectionRef.current) {
+      return;
+    }
+
+    editor.focus();
+
+    editor.update(
+      () => {
+        if (!promptSelectionRef.current) {
+          return;
+        }
+
+        $setSelection(promptSelectionRef.current);
+        const restoredSelection = $getSelection();
+        if ($isRangeSelection(restoredSelection)) {
+          promptSelectionRef.current = restoredSelection.clone();
+        }
+      },
+      { discrete: true }
+    );
+  }, [editor]);
+
   const $updateTextFormatFloatingToolbar = useCallback(() => {
     const selection = $getSelection();
+
+    if ($isRangeSelection(selection) && selection.getTextContent() !== "") {
+      promptSelectionRef.current = selection.clone();
+    }
 
     const popupCharStylesEditorElem = popupCharStylesEditorRef.current;
     const nativeSelection = getDOMSelection(editor._window);
@@ -247,8 +277,13 @@ function TextFormatFloatingToolbar({
   }, [editor, $updateTextFormatFloatingToolbar]);
 
   const handlePromptSelect = (prompt: Prompt, model: AllowedModel) => {
+    onToolbarInteraction();
     setSelectedPrompt(prompt);
     setSelectedModel(model);
+    restorePromptSelection();
+    window.setTimeout(() => {
+      restorePromptSelection();
+    }, 0);
   };
 
   const createPromptConfig = (prompt: Prompt): PromptParserConfig => {
@@ -348,6 +383,8 @@ function TextFormatFloatingToolbar({
   };
 
   const handleGenerateWithPrompt = async () => {
+    restorePromptSelection();
+
     if (!selectedPrompt || !selectedModel) {
       toast.error("Please select a prompt and model first");
       return;
@@ -385,13 +422,20 @@ function TextFormatFloatingToolbar({
         },
         () => {
           // When streaming is complete, replace the selected text
-          editor.update(() => {
-            const currentSelection = $getSelection();
-            if ($isRangeSelection(currentSelection)) {
-              currentSelection.formatText("italic");
-              currentSelection.insertText(fullText);
-            }
-          });
+          editor.update(
+            () => {
+              if (promptSelectionRef.current) {
+                $setSelection(promptSelectionRef.current);
+              }
+
+              const currentSelection = $getSelection();
+              if ($isRangeSelection(currentSelection)) {
+                currentSelection.formatText("italic");
+                currentSelection.insertText(fullText);
+              }
+            },
+            { tag: "history-push" }
+          );
 
           // Reset state
           setIsGenerating(false);
@@ -416,6 +460,8 @@ function TextFormatFloatingToolbar({
   };
 
   const handlePreviewPrompt = async () => {
+    restorePromptSelection();
+
     if (!selectedPrompt) {
       toast.error("Please select a prompt first");
       return;
@@ -602,17 +648,20 @@ function TextFormatFloatingToolbar({
           // When streaming is complete, replace the selected text
           const finalText = accumulatedText;
           
-          editor.update(() => {
-            // Restore the saved selection before inserting
-            if (savedSelectionRef.current) {
-              $setSelection(savedSelectionRef.current);
-            }
-            
-            const currentSelection = $getSelection();
-            if ($isRangeSelection(currentSelection)) {
-              currentSelection.insertText(finalText);
-            }
-          });
+          editor.update(
+            () => {
+              // Restore the saved selection before inserting
+              if (savedSelectionRef.current) {
+                $setSelection(savedSelectionRef.current);
+              }
+
+              const currentSelection = $getSelection();
+              if ($isRangeSelection(currentSelection)) {
+                currentSelection.insertText(finalText);
+              }
+            },
+            { tag: "history-push" }
+          );
 
           // Show confirmation
           setShowCustomRewrite(false);
@@ -759,6 +808,9 @@ function TextFormatFloatingToolbar({
     <div
       ref={popupCharStylesEditorRef}
       className={`floating-text-format-popup ${showPreviewDialog || showCustomRewrite || showConfirmation ? "active" : ""}`}
+      onMouseDownCapture={onToolbarInteraction}
+      onPointerDownCapture={onToolbarInteraction}
+      onFocusCapture={onToolbarInteraction}
     >
       {showPreviewDialog && previewMessages && (
         <PromptPreviewDialog
@@ -820,6 +872,7 @@ function TextFormatFloatingToolbar({
                     promptType="selection_specific"
                     selectedPrompt={selectedPrompt}
                     selectedModel={selectedModel}
+                    preserveSelectionOnItemClick
                     onSelect={handlePromptSelect}
                   />
 
@@ -912,6 +965,7 @@ function TextFormatFloatingToolbar({
               promptType="selection_specific"
               selectedPrompt={customSelectedPrompt}
               selectedModel={customSelectedModel}
+              preserveSelectionOnItemClick
               onSelect={handleCustomPromptSelect}
             />
           </div>
@@ -1219,6 +1273,21 @@ function useFloatingTextFormatToolbar(
   const [isItalic, setIsItalic] = useState(false);
   const [isUnderline, setIsUnderline] = useState(false);
   const [isCustomModeActive, setIsCustomModeActive] = useState(false);
+  const [isToolbarInteracting, setIsToolbarInteracting] = useState(false);
+  const interactionTimeoutRef = useRef<number | null>(null);
+
+  const markToolbarInteraction = useCallback(() => {
+    setIsToolbarInteracting(true);
+
+    if (interactionTimeoutRef.current !== null) {
+      window.clearTimeout(interactionTimeoutRef.current);
+    }
+
+    interactionTimeoutRef.current = window.setTimeout(() => {
+      setIsToolbarInteracting(false);
+      interactionTimeoutRef.current = null;
+    }, 250);
+  }, []);
 
   const updatePopup = useCallback(() => {
     editor.getEditorState().read(() => {
@@ -1236,11 +1305,16 @@ function useFloatingTextFormatToolbar(
           rootElement === null ||
           !rootElement.contains(nativeSelection.anchorNode))
       ) {
-        setIsText(false);
+        if (!isToolbarInteracting && !isCustomModeActive) {
+          setIsText(false);
+        }
         return;
       }
 
       if (!$isRangeSelection(selection)) {
+        if (!isToolbarInteracting && !isCustomModeActive) {
+          setIsText(false);
+        }
         return;
       }
 
@@ -1255,16 +1329,28 @@ function useFloatingTextFormatToolbar(
       if (selection.getTextContent() !== "") {
         setIsText($isTextNode(node) || $isParagraphNode(node));
       } else {
-        setIsText(false);
+        if (!isToolbarInteracting && !isCustomModeActive) {
+          setIsText(false);
+        }
       }
 
       const rawTextContent = selection.getTextContent().replace(/\n/g, "");
       if (!selection.isCollapsed() && rawTextContent === "") {
-        setIsText(false);
+        if (!isToolbarInteracting && !isCustomModeActive) {
+          setIsText(false);
+        }
         return;
       }
     });
-  }, [editor]);
+  }, [editor, isToolbarInteracting, isCustomModeActive]);
+
+  useEffect(() => {
+    return () => {
+      if (interactionTimeoutRef.current !== null) {
+        window.clearTimeout(interactionTimeoutRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     document.addEventListener("selectionchange", updatePopup);
@@ -1286,7 +1372,7 @@ function useFloatingTextFormatToolbar(
     );
   }, [editor, updatePopup]);
 
-  if (!isText && !isCustomModeActive) {
+  if (!isText && !isCustomModeActive && !isToolbarInteracting) {
     return null;
   }
 
@@ -1299,6 +1385,7 @@ function useFloatingTextFormatToolbar(
       isUnderline={isUnderline}
       isCustomModeActive={isCustomModeActive}
       onCustomModeChange={setIsCustomModeActive}
+      onToolbarInteraction={markToolbarInteraction}
     />,
     anchorElem
   );

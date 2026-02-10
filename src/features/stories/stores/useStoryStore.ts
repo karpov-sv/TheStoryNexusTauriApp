@@ -117,10 +117,12 @@ export const useStoryStore = create<StoryState>((set, _get) => ({
                 loading: false
             }));
         } catch (error) {
+            console.error('Failed to delete story:', error);
             set({
                 error: error instanceof Error ? error.message : 'Failed to delete story',
                 loading: false
             });
+            throw error;
         }
     },
 
